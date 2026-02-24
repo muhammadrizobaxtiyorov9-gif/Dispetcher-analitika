@@ -215,37 +215,65 @@ type StationMap = Map<string, Station>;
 
 export const createStationMap = (stations: Station[]): StationMap => {
   const map = new Map<string, Station>();
+  
+  // First pass: exact matches and standard IDs
   for (const s of stations) {
     map.set(s.fullCode, s);
     if (s.id !== s.fullCode) {
         map.set(s.id, s);
     }
+  }
+  
+  // Second pass: prefixes (don't overwrite exact matches unless it's a border point)
+  for (const s of stations) {
+    if (s.fullCode.length >= 4) {
+       const prefix4 = s.fullCode.substring(0, 4);
+       // Prioritize border points for prefix matching
+       if (!map.has(prefix4) || (s.isBorderPoint && !map.get(prefix4)?.isBorderPoint)) {
+          map.set(prefix4, s);
+       }
+    }
+    
     if (s.fullCode.length === 6) {
-       const specialKey = s.fullCode.substring(0, 4) + s.fullCode[5];
-       if (!map.has(specialKey)) map.set(specialKey, s);
        const standardKey = s.fullCode.substring(0, 5);
        if (!map.has(standardKey)) map.set(standardKey, s);
+       
+       const specialKey = s.fullCode.substring(0, 4) + s.fullCode[5];
+       if (!map.has(specialKey)) map.set(specialKey, s);
     }
   }
+  
   return map;
 };
 
 const findStationFast = (code: string, stationMap: StationMap, stationsArr?: Station[]): Station | undefined => {
   if (!code) return undefined;
+  
+  // 1. Exact match
   const exact = stationMap.get(code);
   if (exact) return exact;
-  if (code.length === 4) {
-      const padded = code + '0';
-      const paddedMatch = stationMap.get(padded);
-      if (paddedMatch) return paddedMatch;
-      if (stationsArr) {
-          const prefixMatch = stationsArr.find(s => s.fullCode.startsWith(code) && s.isBorderPoint);
-          if (prefixMatch) return prefixMatch;
-      }
-  }
+  
+  // 2. If 6 digits, try 5 digits
   if (code.length === 6) {
-      return stationMap.get(code.substring(0, 5));
+      const prefix5 = code.substring(0, 5);
+      const match5 = stationMap.get(prefix5);
+      if (match5) return match5;
   }
+  
+  // 3. Try 4-digit prefix match (Senior logic: check first 4 digits)
+  if (code.length >= 4) {
+      const prefix4 = code.substring(0, 4);
+      const match4 = stationMap.get(prefix4);
+      if (match4) return match4;
+  }
+
+  // 4. Fallback search in array for border points
+  if (stationsArr && code.length >= 4) {
+      const prefix4 = code.substring(0, 4);
+      const prefixMatch = stationsArr.find(s => s.fullCode.startsWith(prefix4) && s.isBorderPoint);
+      if (prefixMatch) return prefixMatch;
+  }
+  
   return undefined;
 };
 
@@ -271,9 +299,19 @@ const inferStation = (code: string): Station => {
     else { otd = 4; regionName = RegionName.Kungrad; }
   } 
   else if (prefix2 === 74) {
-    // FIX: All 74xxxx codes are Tajikistan (Dor 74)
-    // Previous logic incorrectly mapped 740-744 to Uzbekistan (Dor 73)
-    dor = 74; regionName = "Таджикистан"; name += " (Тадж)";
+    const p3 = parseInt(cleanCode.substring(0, 3), 10);
+    // 740xxx - 744xxx are Kokand (Uzbekistan)
+    if (p3 >= 740 && p3 <= 744) {
+       dor = 73; otd = 2; regionName = RegionName.Kokand;
+    } 
+    // 7499xx is Razyezd 161 (Turkmenistan border)
+    else if (cleanCode.startsWith("7499")) {
+       dor = 75; regionName = "Туркменистан"; name += " (Туркм)";
+    }
+    // 745xxx - 748xxx are Tajikistan
+    else {
+       dor = 74; regionName = "Таджикистан"; name += " (Тадж)";
+    }
   } 
   else if (prefix2 === 75) { dor = 75; regionName = "Туркменистан"; name += " (Туркм)"; }
   else if (prefix2 === 71) { dor = 71; regionName = "Киргизия"; name += " (Кирг)"; }
@@ -541,7 +579,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
         const destCode = match[4]; 
         const cargoCode = match[5]; 
 
-        const key = `${wagonNum}-${destCode}-${weight}`;
+        const key = wagonNum;
         if (seenWagons.has(key)) continue;
         seenWagons.add(key);
 
@@ -549,10 +587,13 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
 
         // Detect direction from destination station code (Tajikistan transit rules)
         const destPrefix = destCode.substring(0, 4);
-        if (TAJ_BEK_PREFIXES.has(destPrefix)) {
-            currentTrainDirection = 'BEKABAD';
-        } else if (TAJ_KUD_PREFIXES.has(destPrefix)) {
-            currentTrainDirection = 'KUDUKLI';
+        // Only override if not already set to GALABA by the train index header
+        if (currentTrainDirection !== 'GALABA') {
+            if (TAJ_BEK_PREFIXES.has(destPrefix)) {
+                currentTrainDirection = 'BEKABAD';
+            } else if (TAJ_KUD_PREFIXES.has(destPrefix)) {
+                currentTrainDirection = 'KUDUKLI';
+            }
         }
 
         const wagon: Wagon = {
@@ -574,6 +615,8 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
             wagon.trainIndex += " [BEKAB_MARKER]";
         } else if (currentTrainDirection === 'KUDUKLI') {
             wagon.trainIndex += " [KUDUK_MARKER]";
+        } else if (currentTrainDirection === 'GALABA') {
+            wagon.trainIndex += " [GALABA_MARKER]";
         }
         
         wagonsProcessed = true;

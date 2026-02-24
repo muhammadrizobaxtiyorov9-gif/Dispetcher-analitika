@@ -218,7 +218,7 @@ export const saveDailyReport = async (date: string, newRawData: string, newWagon
   const mergeWagons = (oldWagons: any[], newWagons: any[]) => {
       const map = new Map<string, any>();
       // Key: Number + Station + TrainIndex (to allow same wagon in different contexts)
-      const getKey = (w: any) => `${w.n}_${w.st}_${w.ti || ''}`;
+      const getKey = (w: any) => w.n;
 
       oldWagons.forEach(w => { 
           const min = toMinified(w);

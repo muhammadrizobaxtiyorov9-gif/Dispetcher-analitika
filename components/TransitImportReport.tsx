@@ -4,6 +4,7 @@ import { Wagon, Station, ReportCell, Language } from '../types';
 import { FileText, X, Printer, LayoutGrid, Table, ArrowDownRight, ArrowUpRight, ShieldCheck, Info, Download } from 'lucide-react';
 import { PieChart, Pie, Cell as RechartsCell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend } from 'recharts';
 import { identifyTrainProtocol } from '../utils/trainProtocols';
+import { MGSP_DEFINITIONS, normalizeMgspName } from '../utils/stationUtils';
 import WagonListModal from './WagonListModal';
 import * as XLSX from 'xlsx';
 import { FileSpreadsheet } from 'lucide-react';
@@ -49,88 +50,7 @@ const CHART_COLORS = [
 ];
 
 // Definition of Border Points (MGSP) with User-Specific Codes (Strict Mapping)
-const MGSP_DEFINITIONS = [
-  { name: "САРЫАГАЧ", codes: ['69830', '6983', '68'] },
-  { name: "СЫРДАРЬЯ", codes: ['72530', '7253', '7247'] },
-  { name: "БЕКАБАД", codes: ['72620', '7262', '7261'] },
-  { name: "ИСТИКЛОЛ", codes: ['73990', '7399', '7473'] },
-  { name: "КИРГИЗИЯ", codes: ['71810', '71820', '7181', '7182', '71'] },
-  { name: "ХОДЖИДАВЛЕТ", codes: ['73080', '7308', '7307'] },
-  { name: "ТАЛИМАРДЖАН", codes: ['75930', '7593', '7527'] },
-  { name: "РАЗЪЕЗД 161", codes: ['74990', '7499', '161'] },
-  { name: "КУДУКЛИ", codes: ['73620', '7362', '7361'] },
-  { name: "АМУЗАНГ", codes: ['73650', '7365', '7366'] },
-  { name: "ГАЛАБА", codes: ['73640', '7364', '7363'] },
-  { name: "ТАХИАТАШ", codes: ['73890', '7389', '7390'] },
-  { name: "КАРАКАЛПАКСТАН", codes: ['73690', '7369', '7370'] }
-];
-
-const normalizeMgspName = (station?: Station, trainIndex?: string): string => {
-  // PRIORITY 1: Explicit Station Object Match (FROM CППB)
-  // The parser now robustly sets the station from CППB. We trust this above all.
-  if (station) {
-    const code = station.fullCode || station.id;
-    const nameUpper = station.name.toUpperCase();
-    
-    // Check against definitions by Code Prefix
-    for (const def of MGSP_DEFINITIONS) {
-        if (def.codes.some(prefix => code.startsWith(prefix))) {
-            return def.name;
-        }
-    }
-    // Fallback: Check against definitions by Name
-    for (const def of MGSP_DEFINITIONS) {
-        if (nameUpper.includes(def.name.toUpperCase()) || def.name.toUpperCase().includes(nameUpper)) {
-            return def.name;
-        }
-    }
-  }
-
-  // PRIORITY 2: Check Train Protocol (The "Document" Rules)
-  // Used only if CППB didn't provide a known station or wasn't present
-  if (trainIndex) {
-    const protocol = identifyTrainProtocol(trainIndex);
-    if (protocol) {
-      return protocol.mgsp;
-    }
-  }
-
-  // PRIORITY 3: DEEP ANALYSIS - Extract Code from Train Index
-  // If station object is missing (parser failed to link), try to extract code from the raw train string
-  if (trainIndex) {
-      // Pattern 1: Machine Header (:902 XXXXX ...)
-      const machineMatch = trainIndex.match(/:902\s+(\d{5})/);
-      if (machineMatch) {
-          const extractedCode = machineMatch[1];
-          for (const def of MGSP_DEFINITIONS) {
-              if (def.codes.some(prefix => extractedCode.startsWith(prefix))) {
-                  return def.name;
-              }
-          }
-      }
-
-      // Pattern 2: Train Index (XXXX+...) - The first number is usually the sender station suffix
-      const indexMatch = trainIndex.match(/\((\d+)\+/);
-      if (indexMatch) {
-          const extractedPrefix = indexMatch[1];
-          for (const def of MGSP_DEFINITIONS) {
-              if (def.codes.some(prefix => prefix.startsWith(extractedPrefix) || extractedPrefix.startsWith(prefix))) {
-                  if (extractedPrefix.length >= 4) return def.name;
-              }
-          }
-      }
-  }
-  
-  // PRIORITY 4: Specific Fallback Name Checks (Legacy)
-  const nameUpper = station?.name.toUpperCase() || "";
-  if (nameUpper.includes("КЕЛЕС")) return "САРЫАГАЧ";
-  if (nameUpper.includes("МАЛИК")) return "СЫРДАРЬЯ";
-  if (nameUpper.includes("ОШ") || nameUpper.includes("КАРА-СУ")) return "КИРГИЗИЯ";
-  if (nameUpper.includes("ХАЙРАТОН")) return "ГАЛАБА";
-  if (nameUpper.includes("ОАЗИС")) return "КАРАКАЛПАКСТАН";
-
-  return "ПРОЧИЕ";
-};
+// Moved to utils/stationUtils.ts
 
 const FlowBar = ({ label, count, weight, total, colorClass, onClick, lang }: { label: string, count: number, weight: number, total: number, colorClass: string, onClick: () => void, lang: Language }) => {
   if (count === 0) return null;
@@ -411,7 +331,9 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
       const protocol = identifyTrainProtocol(w.trainIndex || "");
       
       // Special check: Galaba (73640) is in Uzbekistan (Dor 73) but treated as Transit to Afghanistan
-      const isGalaba = w.stationCode.startsWith('7364') || (w.destinationStation || '').toLowerCase().includes('галаба');
+      const isGalaba = w.stationCode.startsWith('7364') || 
+                       (w.destinationStation || '').toLowerCase().includes('галаба') ||
+                       (w.trainIndex || "").includes("GALABA_MARKER");
 
       // Import Rule: Must be Dor 73 or 72, AND NOT Galaba
       let isImport = (destDor === 73 || destDor === 72) && !isGalaba;
@@ -577,7 +499,7 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
            </div>
            <p className="text-slate-400 font-medium text-sm mt-1">{t('current_date')}: <span className="text-slate-700 font-bold">{selectedDate}</span></p>
          </div>
-         <div className="flex bg-slate-100/50 p-1 rounded-xl border border-slate-200">
+         <div className={`flex bg-slate-100/50 p-1 rounded-xl border border-slate-200 print:hidden`}>
             <button onClick={() => setViewMode('table')} className={`flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'table' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-400 hover:text-slate-700'}`}>
               <Table className="w-4 h-4" /> {t('table')}
             </button>
@@ -603,8 +525,8 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
          </div>
       </div>
 
-      {viewMode === 'table' ? (
-        <div className="space-y-12">
+      {/* Table View - Always visible during print */}
+      <div className={`${viewMode === 'table' ? 'block' : 'hidden print:block'} space-y-12`}>
            {/* Transit Table */}
            <div className="overflow-x-auto rounded-xl border border-slate-200 shadow-[0_2px_15px_-3px_rgba(0,0,0,0.05)]">
              <table id="transit-table" className="w-full border-collapse bg-white">
@@ -772,8 +694,9 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
              </table>
            </div>
         </div>
-      ) : (
-        <div className="space-y-12">
+      
+      {/* Visual View - Always hidden during print */}
+      <div className={`${viewMode === 'visual' ? 'block print:hidden' : 'hidden'} space-y-12`}>
            {/* Summary Pie Charts */}
            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 mb-8">
               {/* Chart 1: Transit Entry */}
@@ -962,7 +885,6 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
              </div>
            )}
         </div>
-      )}
     </div>
   );
 };

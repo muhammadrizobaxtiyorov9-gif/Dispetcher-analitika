@@ -1,6 +1,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Wagon, MapPoint, MtuRegion, Language } from '../types';
+import { normalizeMgspName } from '../utils/stationUtils';
 import { Train, ArrowDownRight, ArrowUpRight, Activity, X, Map as MapIcon, Layers, ChevronDown, ChevronUp, Package } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend } from 'recharts';
 import { getCargoNameTranslated } from '../utils/translations';
@@ -161,9 +162,10 @@ const HomePage: React.FC<Props> = ({ wagons, mapPoints, mtuRegions, lang, t }) =
     if (!selectedPoint) return null;
 
     const relevantWagons = wagons.filter(w => {
-        if (!w.entryPoint) return false;
-        const entryId = w.entryPoint.id || w.entryPoint.fullCode;
-        return entryId.startsWith(selectedPoint.id.substring(0, 4)); 
+        const mgspName = normalizeMgspName(w.entryPoint, w.trainIndex);
+        return mgspName.toUpperCase() === selectedPoint.name.toUpperCase() || 
+               selectedPoint.name.toUpperCase().includes(mgspName.toUpperCase()) ||
+               mgspName.toUpperCase().includes(selectedPoint.name.toUpperCase());
     });
 
     const total = relevantWagons.length;

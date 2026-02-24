@@ -828,7 +828,7 @@ const App: React.FC = () => {
       )}
 
       {/* Mobile Menu Button */}
-      <div className="lg:hidden fixed top-4 left-4 z-50">
+      <div className="lg:hidden fixed top-4 left-4 z-50 print:hidden">
         <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-3 bg-slate-900/95 backdrop-blur-xl text-white rounded-2xl shadow-xl border border-white/10 active:scale-95 transition-all">
           <Menu className="w-5 h-5" />
         </button>

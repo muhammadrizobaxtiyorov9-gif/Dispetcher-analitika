@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Station, Wagon, RegionName, Language } from '../types';
 import { getRegionName, getCargoNameTranslated } from '../utils/translations';
+import { normalizeMgspName } from '../utils/stationUtils';
 import StatsCard from './StatsCard';
 import TransitImportReport from './TransitImportReport';
 import { 
@@ -27,7 +28,9 @@ const getTrainStats = (wagons: Wagon[], stations: Station[]) => {
   const tempStats: Record<string, { count: number, weight: number, destinations: Record<string, number>, arrivalDate?: Date }> = {};
   
   wagons.forEach(w => {
-    const idx = w.trainIndex || "Unknown";
+    const rawIdx = w.trainIndex || "Unknown";
+    const idx = rawIdx.replace(/\[.*?_MARKER\]/g, '').trim();
+    
     if (!tempStats[idx]) {
       tempStats[idx] = { count: 0, weight: 0, destinations: {}, arrivalDate: undefined };
     }
@@ -132,7 +135,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
     return wagons.filter(w => {
       // 1. Train Selection Filter
       if (selectedTrains.size > 0) {
-         if (!w.trainIndex || !selectedTrains.has(w.trainIndex)) {
+         const normalizedIdx = (w.trainIndex || "").replace(/\[.*?_MARKER\]/g, '').trim();
+         if (!normalizedIdx || !selectedTrains.has(normalizedIdx)) {
             return false;
          }
       }
@@ -224,9 +228,15 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
   const trainEntryMap = useMemo(() => {
     const map: Record<string, string> = {};
     wagons.forEach(w => {
-      if (w.trainIndex && w.entryPoint) {
-         const cleanName = w.entryPoint.name.split('(')[0].trim();
-         map[w.trainIndex] = cleanName;
+      if (w.trainIndex) {
+         const normalizedIdx = w.trainIndex.replace(/\[.*?_MARKER\]/g, '').trim();
+         const mgspName = normalizeMgspName(w.entryPoint, w.trainIndex);
+         if (mgspName !== "ПРОЧИЕ") {
+            map[normalizedIdx] = mgspName;
+         } else if (w.entryPoint) {
+            const cleanName = w.entryPoint.name.split('(')[0].trim();
+            map[normalizedIdx] = cleanName;
+         }
       }
     });
     return map;
@@ -479,7 +489,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
       )}
 
       {/* Header & Filters */}
-      <div className="glass p-5 rounded-3xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] flex flex-col xl:flex-row justify-between items-start xl:items-center gap-6 sticky top-4 z-30 transition-all border border-white/60">
+      <div className="glass p-5 rounded-3xl shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] flex flex-col xl:flex-row justify-between items-start xl:items-center gap-6 sticky top-4 z-30 transition-all border border-white/60 print:hidden">
         <div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight flex items-center gap-3">
              {t('monitoring_title')}
@@ -541,7 +551,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
       </div>
 
       {/* Train Count Banner */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-[2rem] p-8 flex flex-col md:flex-row items-center justify-between gap-6 animate-in slide-in-from-top-2 shadow-xl shadow-blue-600/20 text-white relative overflow-hidden group">
+      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-[2rem] p-8 flex flex-col md:flex-row items-center justify-between gap-6 animate-in slide-in-from-top-2 shadow-xl shadow-blue-600/20 text-white relative overflow-hidden group print:hidden">
         {/* Background Decoration */}
         <div className="absolute top-0 right-0 w-full h-full bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10"></div>
         <div className="absolute -top-24 -right-24 w-64 h-64 bg-white opacity-10 rounded-full blur-3xl group-hover:scale-110 transition-transform duration-700"></div>
