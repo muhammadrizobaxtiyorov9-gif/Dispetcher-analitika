@@ -3,14 +3,15 @@ import { initializeApp } from 'firebase/app';
 import { 
   getFirestore, doc, setDoc, getDoc, collection, getDocs, deleteDoc, query, orderBy, onSnapshot, 
   enableIndexedDbPersistence, runTransaction, setLogLevel,
-  DocumentSnapshot, QuerySnapshot, DocumentData 
+  DocumentSnapshot, QuerySnapshot, DocumentData,
+  initializeFirestore, persistentLocalCache 
 } from 'firebase/firestore';
 import { DailyReport, AppSettings, Wagon, Station, MapPoint, MtuRegion, AdminUser } from '../types';
 import { logger } from './logger'; // Import logger
 
 // --- CONFIGURATION FROM .ENV ---
-const API_URL = process.env.VITE_API_URL || 'http://localhost:3001/api';
-const USE_LOCAL_BACKEND = process.env.VITE_USE_LOCAL_BACKEND === 'true';
+const API_URL = process.env.VITE_API_URL || '/api';
+const USE_LOCAL_BACKEND = false;
 
 // --- FIREBASE CONFIGURATION ---
 const firebaseConfig = {
@@ -29,23 +30,32 @@ let db: any = null;
 
 if (!USE_LOCAL_BACKEND) {
   try {
-    // Suppress Firestore warnings (fixes circular JSON crashes in some console wrappers and hides deprecation warnings)
+    // Suppress Firestore warnings
     setLogLevel('error');
 
     app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
-    console.log("[Firebase] Initialized successfully. Backend is active.");
     
-    // Legacy persistence initialization (Compatible with gstatic imports)
-    enableIndexedDbPersistence(db).catch((err) => {
-        if (err.code === 'failed-precondition') {
-            console.warn('Persistence failed: Multiple tabs open');
-        } else if (err.code === 'unimplemented') {
-            console.warn('Persistence failed: Browser not supported');
-        }
-    });
+    // Try modern persistence first
+    try {
+        db = initializeFirestore(app, {
+            localCache: persistentLocalCache()
+        });
+        console.log("[Firebase] Initialized with persistent cache.");
+    } catch (e) {
+        console.warn("Modern persistence failed, falling back to default:", e);
+        db = getFirestore(app);
+        // Legacy persistence initialization
+        enableIndexedDbPersistence(db).catch((err) => {
+            if (err.code === 'failed-precondition') {
+                console.warn('Persistence failed: Multiple tabs open');
+            } else if (err.code === 'unimplemented') {
+                console.warn('Persistence failed: Browser not supported');
+            }
+        });
+    }
+    
+    console.log("[Firebase] Initialized successfully. Backend is active.");
   } catch (e) {
-    // Only log the message string to avoid circular error in logger
     console.warn("Firebase initialization failed (Offline mode active):", String(e));
   }
 }
@@ -187,7 +197,7 @@ const withTimeout = <T>(promise: Promise<T>, ms: number = 3000): Promise<T> => {
 
 // --- API FUNCTIONS (HYBRID STRATEGY WITH TRANSACTION) ---
 
-export const saveDailyReport = async (date: string, newRawData: string, newWagons: Wagon[], stations: Station[]): Promise<{ success: boolean, backendSaved: boolean, report?: any, message?: string }> => {
+export const updateDailyReport = async (date: string, newWagons: Wagon[]): Promise<{ success: boolean, message?: string }> => {
   const cleanDate = date.trim();
   const timestamp = Date.now();
 
@@ -201,25 +211,89 @@ export const saveDailyReport = async (date: string, newRawData: string, newWagon
     c: w.c ?? w.cargoCode ?? "",
     ep: w.ep ?? w.entryPointId ?? (w.entryPoint ? (w.entryPoint.fullCode || w.entryPoint.id) : null),
     ti: w.ti ?? w.trainIndex ?? "",
-    ad: w.ad ?? w.arrivalDate ?? undefined
+    ad: w.ad ?? w.arrivalDate ?? undefined,
+    rt: w.rt ?? w.rawText ?? ""
   });
 
-  const minifiedNewWagons = newWagons.map(toMinified);
+  const minifiedWagons = newWagons.map(toMinified);
 
-  const fullPayload = {
-    date: cleanDate,
-    rawData: newRawData || "",
-    wagons: minifiedNewWagons,
-    timestamp
+  try {
+    // 1. Get existing report to preserve rawData
+    let existingReport: any = null;
+    
+    if (USE_LOCAL_BACKEND) {
+        const res = await fetch(`${API_URL}/reports/${cleanDate}`);
+        if (res.ok) existingReport = await res.json();
+    } else if (db) {
+        const docSnap = await getDoc(doc(db, "reports", cleanDate));
+        if (docSnap.exists()) existingReport = docSnap.data();
+    }
+
+    const payload = {
+        date: cleanDate,
+        rawData: existingReport?.rawData || "", // Preserve raw data
+        wagons: minifiedWagons, // OVERWRITE wagons
+        timestamp
+    };
+
+    // 2. Save
+    if (USE_LOCAL_BACKEND) {
+        const res = await fetch(`${API_URL}/reports`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: safeStringify(payload)
+        });
+        if (!res.ok) throw new Error("Local Server Error");
+    } else if (db) {
+        await setDoc(doc(db, "reports", cleanDate), deepClean(payload));
+    } else {
+        throw new Error("Database not initialized");
+    }
+    
+    notifyChange('reports');
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, message: e.message };
+  }
+};
+
+export const saveDailyReport = async (date: string, newRawData: string, newWagons: Wagon[], stations: Station[]): Promise<{ success: boolean, backendSaved: boolean, report?: any, message?: string }> => {
+  const cleanDate = date.trim();
+  const timestamp = Date.now();
+
+  const toMinified = (w: any) => {
+    return {
+      s: w.s ?? w.sequence ?? 0,
+      n: w.n ?? w.number ?? "",
+      o: w.o ?? w.operationCode ?? "",
+      w: w.w ?? w.cargoWeight ?? 0,
+      st: w.st ?? w.stationCode ?? "",
+      c: w.c ?? w.cargoCode ?? "",
+      ep: w.ep ?? w.entryPointId ?? (w.entryPoint ? (w.entryPoint.fullCode || w.entryPoint.id) : null),
+      ti: w.ti ?? w.trainIndex ?? "",
+      ad: w.ad ?? w.arrivalDate ?? undefined,
+      rt: w.rt ?? w.rawText ?? ""
+    };
   };
 
-  // Improved Merge Logic: Composite Key to preserve history/movements
-  // AND enforces minification on all wagons
   const mergeWagons = (oldWagons: any[], newWagons: any[]) => {
       const map = new Map<string, any>();
-      // Key: Number + Station + TrainIndex (to allow same wagon in different contexts)
       const getKey = (w: any) => w.n;
+      
+      // Preserve the longest rawText for each train across BOTH old and new wagons
+      const mergedTrainTexts = new Map<string, string>();
+      
+      const processWagonForText = (w: any) => {
+          const min = toMinified(w);
+          if (min.rt && min.rt.length > (mergedTrainTexts.get(min.ti)?.length || 0)) {
+              mergedTrainTexts.set(min.ti, min.rt);
+          }
+      };
+      
+      oldWagons.forEach(processWagonForText);
+      newWagons.forEach(processWagonForText);
 
+      // Merge wagons by number
       oldWagons.forEach(w => { 
           const min = toMinified(w);
           if (min.n) map.set(getKey(min), min); 
@@ -228,119 +302,77 @@ export const saveDailyReport = async (date: string, newRawData: string, newWagon
           const min = toMinified(w);
           if (min.n) map.set(getKey(min), min); 
       });
-      return Array.from(map.values());
+      
+      // Apply the mergedTrainTexts to the FIRST wagon of each train, clear it for others to save space
+      const finalWagons = Array.from(map.values());
+      const seenTrains = new Set<string>();
+      
+      finalWagons.forEach(w => {
+          if (!seenTrains.has(w.ti)) {
+              seenTrains.add(w.ti);
+              w.rt = mergedTrainTexts.get(w.ti) || "";
+          } else {
+              w.rt = "";
+          }
+      });
+      
+      return finalWagons;
   };
+
+  let backendSaved = false;
+  let finalReport: any = {};
+  let errorMessage = "";
+
+  const MAX_RAW_DATA_SIZE = 500 * 1024; // 500KB limit for full raw data string
 
   const mergeRawData = (oldRaw: string, newRaw: string) => {
       if (!oldRaw) return newRaw;
       if (!newRaw) return oldRaw;
       
-      // Normalize to check for duplicates
       const normalizedNew = newRaw.trim();
-      if (oldRaw.includes(normalizedNew)) {
-          console.log("[Merge] Duplicate raw data block detected, skipping append.");
-          return oldRaw;
-      }
+      if (oldRaw.includes(normalizedNew)) return oldRaw;
       
-      return oldRaw + "\n\n--- MERGED [" + new Date().toLocaleTimeString() + "] ---\n" + newRaw;
+      let merged = oldRaw + "\n\n--- MERGED [" + new Date().toLocaleTimeString() + "] ---\n" + newRaw;
+      if (merged.length > MAX_RAW_DATA_SIZE) {
+          merged = "...[TRUNCATED]...\n" + merged.substring(merged.length - MAX_RAW_DATA_SIZE);
+      }
+      return merged;
   };
 
-  // --- PRIMARY SAVE STRATEGY: BACKEND ---
-  let backendSaved = false;
-  let finalReport: any = fullPayload;
-  let errorMessage = "";
-
   try {
-    if (USE_LOCAL_BACKEND) {
-        let existingData: any = {};
-        try {
-            const res = await fetch(`${API_URL}/reports/${cleanDate}`);
-            if (res.ok) existingData = await res.json();
-        } catch (e) {}
+    if (db) {
+        const reportRef = doc(db, "reports", cleanDate);
 
-        const mergedPayload = {
-            date: cleanDate,
-            rawData: mergeRawData(existingData.rawData || "", newRawData),
-            wagons: mergeWagons(existingData.wagons || [], minifiedNewWagons),
-            timestamp
-        };
+        await withTimeout(runTransaction(db, async (transaction) => {
+            const reportDoc = await transaction.get(reportRef);
 
-        const res = await fetch(`${API_URL}/reports`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: safeStringify(mergedPayload)
-        });
-        
-        if (!res.ok) throw new Error("Local Server Error");
-        
-        console.log(`[Backend] Report for ${cleanDate} saved successfully.`);
-        backendSaved = true;
-        finalReport = mergedPayload;
-        
-    } else if (db) {
-        const docRef = doc(db, "reports", cleanDate);
-        
-        try {
-            await withTimeout(runTransaction(db, async (transaction) => {
-                const sfDoc = await transaction.get(docRef);
-                
-                let finalWagons = minifiedNewWagons;
-                let finalRawData = newRawData;
+            let finalWagons = mergeWagons([], newWagons);
+            let finalRawData = newRawData;
 
-                if (sfDoc.exists()) {
-                    const data = sfDoc.data();
-                    finalWagons = mergeWagons(data.wagons || [], minifiedNewWagons);
-                    finalRawData = mergeRawData(data.rawData || "", newRawData);
-                }
-
-                const cleanPayload = deepClean({
-                    date: cleanDate,
-                    rawData: finalRawData,
-                    wagons: finalWagons,
-                    timestamp
-                });
-
-                transaction.set(docRef, cleanPayload);
-                finalReport = cleanPayload;
-            }), 10000); 
-            
-            console.log(`[Firebase] Transactional Save ${cleanDate} Success`);
-            backendSaved = true;
-        } catch (txError) {
-            console.warn(`[Firebase] Transaction failed, trying fallback.`);
-            errorMessage = String(txError);
-            
-            try {
-                // FALLBACK STRATEGY: Read-Modify-Write (Non-Atomic)
-                const docSnap = await getDoc(docRef);
-                
-                let finalWagons = fullPayload.wagons; 
-                let finalRawData = fullPayload.rawData;
-
-                if (docSnap.exists()) {
-                    const serverData = docSnap.data();
-                    finalWagons = mergeWagons(serverData.wagons || [], fullPayload.wagons);
-                    finalRawData = mergeRawData(serverData.rawData || "", fullPayload.rawData);
-                }
-
-                const mergedPayload = deepClean({
-                    ...fullPayload,
-                    wagons: finalWagons,
-                    rawData: finalRawData,
-                    timestamp: Date.now()
-                });
-
-                await setDoc(docRef, mergedPayload);
-                console.log(`[Firebase] Fallback Save ${cleanDate} SUCCESS`);
-                finalReport = mergedPayload; 
-                backendSaved = true;
-
-            } catch (fallbackError) {
-                console.warn("Fallback Read-Modify-Write failed, forcing blind write.", fallbackError);
-                await setDoc(docRef, deepClean(fullPayload));
-                backendSaved = true;
+            if (reportDoc.exists()) {
+                const reportData = reportDoc.data();
+                finalWagons = mergeWagons(reportData.wagons || [], newWagons);
+                finalRawData = mergeRawData(reportData.rawData || "", newRawData);
             }
-        }
+
+            const reportPayload = deepClean({
+                date: cleanDate,
+                rawData: finalRawData,
+                wagons: finalWagons,
+                timestamp
+            });
+
+            transaction.set(reportRef, reportPayload);
+            finalReport = reportPayload;
+
+        }), 15000);
+
+        console.log(`[Firebase] Optimized Save ${cleanDate} Success`);
+        backendSaved = true;
+
+    } else {
+        errorMessage = "Database not initialized";
+        console.error(errorMessage);
     }
   } catch (error) {
     const safeErrorMsg = error instanceof Error ? error.message : String(error);
@@ -349,7 +381,6 @@ export const saveDailyReport = async (date: string, newRawData: string, newWagon
     backendSaved = false;
   }
 
-  // Notify listeners of the change
   if (backendSaved) {
       notifyChange('reports');
   }
@@ -363,25 +394,28 @@ export const saveDailyReport = async (date: string, newRawData: string, newWagon
 };
 
 export const getReportByDate = async (date: string): Promise<DailyReport | undefined> => {
-  let finalData: any = null;
   const cleanDate = date.trim();
+  let reportData: any = null;
 
-  // 1. Try Fetching from Backend
   try {
-    if (USE_LOCAL_BACKEND) {
-        const res = await fetch(`${API_URL}/reports/${cleanDate}`);
-        if (res.ok) finalData = await res.json();
-    } else if (db) {
-        const docSnap = await withTimeout(getDoc(doc(db, "reports", cleanDate))) as DocumentSnapshot<DocumentData>;
-        if (docSnap.exists()) finalData = docSnap.data();
+    if (db) {
+        const reportRef = doc(db, "reports", cleanDate);
+        const reportSnap = await withTimeout(getDoc(reportRef)) as DocumentSnapshot<DocumentData>;
+
+        if (reportSnap.exists()) {
+            reportData = reportSnap.data();
+        }
+    } else {
+      // Fallback for local dev or uninitialized DB
+      const res = await fetch(`${API_URL}/reports/${cleanDate}`);
+      if (res.ok) reportData = await res.json();
     }
   } catch (error) {
-    console.warn(`[Load Info] Backend load failed.`);
+    console.warn(`[Load Error] Failed to fetch report for ${cleanDate}:`, error);
   }
 
-  if (finalData) {
-    // Robust Un-Minification
-    const unMinifiedWagons = (finalData.wagons || []).map((w: any) => ({
+  if (reportData) {
+    const unMinifiedWagons = (reportData.wagons || []).map((w: any) => ({
       sequence: w.s ?? w.sequence ?? 0,
       number: w.n ?? w.number ?? "",
       operationCode: w.o ?? w.operationCode ?? "",
@@ -390,15 +424,16 @@ export const getReportByDate = async (date: string): Promise<DailyReport | undef
       cargoCode: w.c ?? w.cargoCode ?? "",
       entryPointId: w.ep ?? w.entryPointId ?? null,
       trainIndex: w.ti ?? w.trainIndex ?? "",
-      arrivalDate: w.ad || w.arrivalDate || undefined
+      arrivalDate: w.ad || w.arrivalDate || undefined,
+      rawText: w.rt || w.rawText || ""
     }));
 
     return {
-      date: finalData.date,
-      rawData: finalData.rawData || "",
+      date: reportData.date,
+      rawData: reportData.rawData || "",
       wagons: unMinifiedWagons, 
       stations: [],
-      timestamp: finalData.timestamp || Date.now()
+      timestamp: reportData.timestamp || Date.now()
     } as DailyReport;
   }
   return undefined;

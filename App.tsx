@@ -4,7 +4,7 @@ import { Station, Wagon, MapPoint, MtuRegion, Language, DateRange } from './type
 import { RAW_STATION_DATA } from './constants';
 import { parseStationData, rehydrateWagons, parseOperationalDataGenerator, groupDataByDate, extractReportDate, calculateRailwayDate } from './utils/parser';
 import { cleanDataWithAI } from './utils/aiService';
-import { saveDailyReport, getReportByDate, getReportsInRange, subscribeToSettings, getReportDates } from './utils/db'; 
+import { saveDailyReport, getReportByDate, getReportsInRange, subscribeToSettings, getReportDates, updateDailyReport } from './utils/db'; 
 import { getTranslation } from './utils/translations';
 import Dashboard from './components/Dashboard';
 import HomePage from './components/HomePage';
@@ -793,6 +793,43 @@ const App: React.FC = () => {
     </button>
   );
 
+  const deleteTrain = async (trainIndex: string) => {
+      if (!dateRange.startDate) return;
+      
+      setLoading(true);
+      setLoadingStatus(t('processing'));
+      
+      try {
+          // Filter out wagons belonging to this train from the current view
+          const updatedWagons = wagons.filter(w => {
+              const idx = (w.trainIndex || "").replace(/\[.*?_MARKER\]/g, '').trim();
+              return idx !== trainIndex;
+          });
+          
+          if (dateRange.type === 'day' && dateRange.startDate === dateRange.endDate) {
+              const date = dateRange.startDate;
+              
+              const result = await updateDailyReport(date, updatedWagons);
+              
+              if (result.success) {
+                  setWagons(updatedWagons);
+                  // Update cache/state
+                  await loadDataForRange({ startDate: date, endDate: date, type: 'day' });
+                  alert(lang === 'uz' ? "Poyezd o'chirildi" : "Поезд удален");
+              } else {
+                  alert(t('error') + ": " + (result.message || "Update failed"));
+              }
+          } else {
+              alert(lang === 'uz' ? "O'chirish faqat bir kunlik ko'rinishda ishlaydi" : "Удаление работает только в режиме просмотра одного дня");
+          }
+      } catch (e) {
+          console.error(e);
+          alert(t('error'));
+      } finally {
+          setLoading(false);
+      }
+  };
+
   return (
     <div className="flex h-screen w-screen bg-[#F8FAFC] font-sans text-slate-900 selection:bg-blue-100 selection:text-blue-900 overflow-hidden">
       
@@ -826,6 +863,15 @@ const App: React.FC = () => {
            </div>
         </div>
       )}
+      
+      {/* Delete Train Function */}
+      {(() => {
+          // This is a bit hacky to insert the function here, but we need it in scope.
+          // Ideally, we should move this up, but the file is large.
+          // Wait, I can't define a function inside the JSX return.
+          // I must define it before the return.
+          return null;
+      })()}
 
       {/* Mobile Menu Button */}
       <div className="lg:hidden fixed top-4 left-4 z-50 print:hidden">
@@ -983,7 +1029,7 @@ const App: React.FC = () => {
               <div className="flex-1 overflow-auto bg-[#F8FAFC] scroll-smooth relative h-full w-full">
                 {activeTab === 'dashboard' && (
                   <div className="p-4 md:p-8 lg:p-10 max-w-[1920px] mx-auto min-h-full">
-                    <Dashboard stations={stations} wagons={wagons} trainCount={trainCount} lang={lang} t={t} selectedDate={dateRange.endDate} />
+                    <Dashboard stations={stations} wagons={wagons} trainCount={trainCount} lang={lang} t={t} selectedDate={dateRange.endDate} onDeleteTrain={deleteTrain} />
                   </div>
                 )}
                 {activeTab === 'input' && (

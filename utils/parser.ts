@@ -339,6 +339,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
   let currentEntryPoint: Station | undefined = undefined;
   let entryPointSource: 'visual_index' | 'machine_header' | 'border' | 'date_fallback' | null = null;
   let currentTrainIndex: string | undefined = undefined;
+  let currentTrainLines: string[] = [];
   
   const seenWagons = new Set<string>();
   
@@ -386,8 +387,10 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim(); 
-    if (line.length < 5) continue; 
+    const rawLine = lines[i];
+    const line = rawLine.trim(); 
+    
+    let contextReset = false;
 
     // GLOBAL SCAN: Check for direction keywords in ANY line
     const upperLine = line.toUpperCase();
@@ -400,7 +403,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
     // PRIORITY 1: PRMD Date (Highest Priority = 3)
     const prmdMatch = line.match(prmdRegex);
     if (prmdMatch) {
-        if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; }
+        if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; contextReset = true; }
         // PRMD is the gold standard. Always overwrite if found for the current block.
         const parsed = parseDate(prmdMatch[1], prmdMatch[2], prmdMatch[3], prmdMatch[4]);
         if (parsed) {
@@ -429,6 +432,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
             wagonsProcessed = false;
             // Reset direction for the new train
             currentTrainDirection = null;
+            contextReset = true;
             // We DO NOT reset currentTrainArrivalDate here
             // because it often applies to multiple trains in the same report section.
         }
@@ -463,6 +467,11 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
     if ((borderMatch || isTajBek || isTajKud) && !wagonRegex.test(line)) {
          let code = borderMatch ? borderMatch[2] : "";
          
+         if (wagonsProcessed) {
+             wagonsProcessed = false;
+             contextReset = true;
+         }
+         
          // If it's a Taj marker but no code in line, we might need to find the station by name
          let st = code ? findStationFast(code, stationMap, stations) : undefined;
          
@@ -480,7 +489,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
          // Extract Date from Border Line (Priority 2 for Date)
          const bDateMatch = line.match(borderDateRegex);
          if (bDateMatch) {
-             if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; }
+             if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; contextReset = true;}
              if (currentDatePriority < 2) {
                  currentTrainArrivalDate = parseDate(bDateMatch[1], bDateMatch[2], bDateMatch[3], bDateMatch[4]);
                  currentDatePriority = 2;
@@ -507,6 +516,10 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
     // (:902 7200 2632 6600 950 7200 1 17 02 03 29 ...
     const m902 = line.match(/^\(:902\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/);
     if (m902) {
+       if (wagonsProcessed) {
+           wagonsProcessed = false;
+           contextReset = true;
+       }
        const stCode = m902[1];
        const trainNum = m902[2];
        const idx1 = m902[3];
@@ -520,7 +533,7 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
        const H = m902[9];
        const M = m902[10];
 
-       if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; }
+       if (wagonsProcessed) { currentDatePriority = 0; wagonsProcessed = false; contextReset = true;}
        if (currentDatePriority < 1) {
            currentTrainArrivalDate = parseDate(d, m, H, M);
            currentDatePriority = 1;
@@ -570,6 +583,19 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
          }
     }
 
+    if (contextReset) {
+        currentTrainLines = [];
+    }
+    
+    // Always push the line to the current train's block if we have a train index,
+    // or if we just reset the context (which means this line is the start of a new train)
+    if (currentTrainIndex || contextReset) {
+        currentTrainLines.push(rawLine);
+    } else if (!currentTrainIndex && line.length > 5) {
+        // If we don't have a train index yet, but the line has content, keep it in case it's part of the header
+        currentTrainLines.push(rawLine);
+    }
+
     // --- WAGON PROCESSING ---
     const match = line.match(wagonRegex);
     if (match) {
@@ -607,7 +633,8 @@ export function* parseOperationalDataGenerator(rawData: string, stations: Statio
             matchedStation,
             entryPoint: currentEntryPoint,
             trainIndex: currentTrainIndex || "Неопознанный состав",
-            arrivalDate: currentTrainArrivalDate
+            arrivalDate: currentTrainArrivalDate,
+            rawText: currentTrainLines.join('\n')
         };
         
         // Inject Direction Marker into trainIndex
@@ -659,6 +686,7 @@ export const rehydrateWagons = (wagons: any[], stations: Station[]): Wagon[] => 
       matchedStation,
       entryPoint,
       trainIndex: w.trainIndex || w.ti || "Unknown",
+      rawText: w.rawText || w.rt || "",
       arrivalDate: (() => {
           const rawDate = w.arrivalDate || w.ad;
           if (!rawDate) return undefined;

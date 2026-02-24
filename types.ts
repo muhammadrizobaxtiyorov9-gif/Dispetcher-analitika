@@ -48,6 +48,7 @@ export interface Wagon {
   entryPoint?: Station; // Incoming border point (CППB)
   trainIndex?: string; // The specific train identifier e.g. "(6980+05+7400)" or "(:902 ...)"
   arrivalDate?: Date; // Parsed arrival/entry time
+  rawText?: string; // The raw text chunk for this train
 }
 
 // --- CALENDAR TYPES ---

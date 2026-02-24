@@ -7,12 +7,13 @@ import TransitImportReport from './TransitImportReport';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell 
 } from 'recharts';
-import { TrainFront, MapPin, AlertCircle, Filter, Search, Table2, BarChart3, ChevronDown, Container, ArrowRightLeft, ChevronLeft, ChevronRight, Hash, X, CheckSquare, Square, Weight, FileSpreadsheet, CheckCircle2, Calendar, Clock } from 'lucide-react';
+import { TrainFront, MapPin, AlertCircle, Filter, Search, Table2, BarChart3, ChevronDown, Container, ArrowRightLeft, ChevronLeft, ChevronRight, Hash, X, CheckSquare, Square, Weight, FileSpreadsheet, CheckCircle2, Calendar, Clock, FileText, Copy, Trash2 } from 'lucide-react';
 
 interface DashboardProps {
   stations: Station[];
   wagons: Wagon[];
   trainCount: number;
+  onDeleteTrain?: (trainIndex: string) => void;
   lang: Language;
   t: (key: string) => string;
   selectedDate: string;
@@ -22,7 +23,7 @@ const ITEMS_PER_PAGE = 100;
 
 // Helper to count wagons and calculate weight per train index
 const getTrainStats = (wagons: Wagon[], stations: Station[]) => {
-  const stats: Record<string, { count: number, weight: number, mainDestination: string, arrivalDate?: Date }> = {};
+  const stats: Record<string, { count: number, weight: number, mainDestination: string, arrivalDate?: Date, rawText?: string }> = {};
   
   // First pass: aggregate counts and weights
   const tempStats: Record<string, { count: number, weight: number, destinations: Record<string, number>, arrivalDate?: Date }> = {};
@@ -95,18 +96,23 @@ const getTrainStats = (wagons: Wagon[], stations: Station[]) => {
         });
     }
     
+    // Find the wagon with the most complete rawText (usually the first one processed due to our save logic)
+    const trainWagons = wagons.filter(w => (w.trainIndex || "").replace(/\[.*?_MARKER\]/g, '').trim() === idx);
+    const bestWagon = trainWagons.reduce((prev, current) => (prev.rawText?.length || 0) > (current.rawText?.length || 0) ? prev : current, trainWagons[0]);
+
     stats[idx] = {
       count: s.count,
       weight: s.weight,
       mainDestination: mainDest,
-      arrivalDate: s.arrivalDate
+      arrivalDate: s.arrivalDate,
+      rawText: bestWagon?.rawText || ""
     };
   });
 
   return stats;
 };
 
-const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lang, t, selectedDate }) => {
+const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lang, t, selectedDate, onDeleteTrain }) => {
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
   const [selectedDestination, setSelectedDestination] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -121,6 +127,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
   
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
+  const [trainRawData, setTrainRawData] = useState<{ index: string; text: string } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   // Debounce Search Logic
   useEffect(() => {
@@ -433,7 +441,7 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
                                              </span>
                                           </div>
                                        </div>
-                                       <div className="flex gap-1 flex-col items-end">
+                                       <div className="flex gap-2 items-center mt-1">
                                           {entryPointName && (
                                              <span className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold tracking-wide ${isSelected ? 'bg-blue-500 text-blue-100' : 'bg-slate-100 text-slate-500'}`}>
                                                 {entryPointName}
@@ -442,6 +450,48 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
                                           <span className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold tracking-wide ${isSelected ? 'bg-blue-400 text-blue-50' : 'bg-blue-50 text-blue-600'}`}>
                                              {stats.mainDestination}
                                           </span>
+                                          
+                                          <div className="flex items-center gap-1 ml-2">
+                                              <button 
+                                                 onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setTrainRawData({ index: trainIdx, text: stats.rawText || "" });
+                                                 }}
+                                                 className={`p-1.5 rounded-lg transition-all shadow-sm ${isSelected ? 'bg-white/20 text-white hover:bg-white/30' : 'bg-white border border-slate-200 text-slate-500 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50'}`}
+                                                 title={lang === 'uz' ? "Naturkani ko'rish" : "Просмотр натурки"}
+                                              >
+                                                 <FileText className="w-3.5 h-3.5" />
+                                              </button>
+                                              
+                                              {onDeleteTrain && (
+                                                deleteConfirm === trainIdx ? (
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            onDeleteTrain(trainIdx);
+                                                            setDeleteConfirm(null);
+                                                        }}
+                                                        className="p-1.5 rounded-lg bg-red-500 text-white hover:bg-red-600 transition-all flex items-center gap-1 shadow-sm animate-in fade-in zoom-in duration-200"
+                                                        title={lang === 'uz' ? "Tasdiqlash" : "Подтвердить"}
+                                                    >
+                                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setDeleteConfirm(trainIdx);
+                                                            // Auto-cancel after 3 seconds
+                                                            setTimeout(() => setDeleteConfirm(null), 3000);
+                                                        }}
+                                                        className={`p-1.5 rounded-lg transition-all shadow-sm ${isSelected ? 'bg-white/20 text-white hover:bg-red-500/80' : 'bg-white border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50'}`}
+                                                        title={lang === 'uz' ? "Poyezdni o'chirish" : "Удалить поезд"}
+                                                    >
+                                                        <Trash2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                )
+                                              )}
+                                          </div>
                                        </div>
                                     </div>
                                     <div className="flex items-center gap-2 text-xs font-medium">
@@ -624,8 +674,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
             {/* Bar Chart: Regions */}
             <div className="bg-white p-8 rounded-3xl shadow-[0_2px_15px_-3px_rgba(0,0,0,0.05)] border border-slate-100 h-[28rem] flex flex-col">
               <h3 className="text-lg font-bold text-slate-800 mb-6">{t('wagons_by_region')}</h3>
-              <div className="flex-1 min-h-0">
-                <ResponsiveContainer width="100%" height="100%">
+              <div className="flex-1 min-h-[0px] min-w-[0px]">
+                <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                   <BarChart data={stats.regionData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                     <XAxis 
@@ -659,8 +709,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
             {/* Pie Chart: Border vs Internal */}
             <div className="bg-white p-8 rounded-3xl shadow-[0_2px_15px_-3px_rgba(0,0,0,0.05)] border border-slate-100 h-[28rem] flex flex-col">
               <h3 className="text-lg font-bold text-slate-800 mb-6">{t('dislocation_status')}</h3>
-              <div className="flex-1 min-h-0 relative">
-                <ResponsiveContainer width="100%" height="100%">
+              <div className="flex-1 min-h-[0px] min-w-[0px] relative">
+                <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                   <PieChart>
                     <Pie
                       data={stats.borderData}
@@ -695,8 +745,8 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
               <Container className="w-5 h-5 text-amber-500" />
               {t('cargo_distribution')}
             </h3>
-            <div className="flex-1 min-h-0">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="flex-1 min-h-[0px] min-w-[0px]">
+              <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                 <BarChart data={stats.cargoData} layout="vertical" margin={{ left: 20 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" horizontal={true} vertical={false} />
                   <XAxis type="number" hide />
@@ -835,6 +885,36 @@ const Dashboard: React.FC<DashboardProps> = ({ stations, wagons, trainCount, lan
                </div>
             )}
           </div>
+        </div>
+      )}
+      {/* Train Raw Data Modal */}
+      {trainRawData && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xl animate-in fade-in duration-200">
+           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl h-[80vh] flex flex-col animate-in zoom-in-95 duration-300 border border-white/20">
+              <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50 rounded-t-2xl">
+                 <div>
+                    <h3 className="text-xl font-bold text-slate-900">{lang === 'uz' ? "Poyezd naturkasi" : "Натурка поезда"}</h3>
+                    <p className="text-xs text-slate-500 font-mono mt-1">{trainRawData.index}</p>
+                 </div>
+                 <div className="flex gap-2">
+                    <button 
+                       onClick={() => navigator.clipboard.writeText(trainRawData.text)}
+                       className="p-2 hover:bg-slate-200 rounded-lg transition-colors text-slate-600"
+                       title="Copy"
+                    >
+                       <Copy className="w-5 h-5" />
+                    </button>
+                    <button onClick={() => setTrainRawData(null)} className="p-2 hover:bg-slate-200 rounded-lg transition-colors text-slate-600">
+                       <X className="w-5 h-5" />
+                    </button>
+                 </div>
+              </div>
+              <div className="flex-1 overflow-auto bg-[#1e293b] p-4 custom-scrollbar">
+                 <pre className="text-xs font-mono text-green-400 whitespace-pre-wrap font-medium leading-relaxed break-all">
+                    {trainRawData.text || (lang === 'uz' ? "Ma'lumot topilmadi" : "Данные не найдены")}
+                 </pre>
+              </div>
+           </div>
         </div>
       )}
     </div>

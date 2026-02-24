@@ -697,16 +697,16 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
       
       {/* Visual View - Always hidden during print */}
       <div className={`${viewMode === 'visual' ? 'block print:hidden' : 'hidden'} space-y-12`}>
-           {/* Summary Pie Charts */}
-           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 mb-8">
-              {/* Chart 1: Transit Entry */}
-              <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 h-96 flex flex-col">
+            {/* Summary Pie Charts */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 mb-8">
+               {/* Chart 1: Transit Entry */}
+               <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 h-96 flex flex-col">
                   <h4 className="font-bold text-slate-800 mb-4 text-center flex items-center justify-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-amber-500"></span>
                     {t('transit_entry_chart')}
                   </h4>
-                  <div className="flex-1 w-full min-h-0">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="flex-1 w-full min-h-[0px] min-w-[0px]">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                         <PieChart>
                             <Pie 
                                 data={transitEntryPieData} 
@@ -742,8 +742,8 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
                     <span className="w-2 h-2 rounded-full bg-rose-500"></span>
                     {t('transit_exit_chart')}
                   </h4>
-                  <div className="flex-1 w-full min-h-0">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="flex-1 w-full min-h-[0px] min-w-[0px]">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                         <PieChart>
                             <Pie 
                                 data={transitExitPieData} 
@@ -779,8 +779,8 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
                     <span className="w-2 h-2 rounded-full bg-blue-500"></span>
                     {t('import_entry_chart')}
                   </h4>
-                  <div className="flex-1 w-full min-h-0">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="flex-1 w-full min-h-[0px] min-w-[0px]">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                         <PieChart>
                             <Pie 
                                 data={importEntryPieData} 
@@ -816,8 +816,8 @@ const TransitImportReport: React.FC<Props> = ({ wagons, lang, t, selectedDate })
                     <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                     {t('import_region_chart')}
                   </h4>
-                  <div className="flex-1 w-full min-h-0">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="flex-1 w-full min-h-[0px] min-w-[0px]">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                         <PieChart>
                             <Pie 
                                 data={rjuPieData} 
